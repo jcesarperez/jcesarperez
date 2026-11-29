@@ -2,10 +2,12 @@
 Small Steps newsletter posts + the YouTube playlist of talks and podcasts.
 
 Usage: python3 scripts/build_content.py
-Only the standard library. Fails loudly if a feed or the README markers are missing.
+Only the standard library. Fails loudly if the talks feed or the README markers are missing.
+Substack blocks GitHub Actions IPs (403); then the articles already in the README are kept.
 """
 import json
 import re
+import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
@@ -42,6 +44,21 @@ def articles():
         }
 
 
+ARTICLE_LINE = re.compile(r"^- ✍️ \[(.+)\]\((\S+)\) · (.+) · (\w{3} \d{4})$", re.M)
+
+
+def current_articles(text):
+    """Article lines already in the README, used when Substack refuses the request."""
+    for title, url, venue, date in ARTICLE_LINE.findall(text):
+        yield {
+            "kind": "article",
+            "title": title,
+            "url": url,
+            "venue": venue,
+            "date": datetime.strptime(date, "%b %Y").replace(tzinfo=timezone.utc),
+        }
+
+
 def talks():
     for e in fetch(PLAYLIST_FEED).findall("a:entry", NS):
         vid = e.findtext("yt:videoId", namespaces=NS)
@@ -63,13 +80,20 @@ def line(c):
 
 
 def main():
-    a, t = list(articles()), list(talks())
-    if not a or not t:
-        raise SystemExit(f"Empty feed: {len(a)} articles, {len(t)} talks")
+    text = README.read_text()
+    t = list(talks())
+    if not t:
+        raise SystemExit("Empty talks feed")
+    try:
+        a = list(articles())
+        if not a:
+            raise SystemExit("Empty newsletter feed")
+    except urllib.error.HTTPError as e:
+        a = list(current_articles(text))
+        print(f"::warning::Newsletter feed returned {e.code}; keeping {len(a)} articles from README")
     latest = sorted(a + t, key=lambda c: c["date"], reverse=True)[:LIMIT]
     block = "\n".join([START, *map(line, latest), END])
 
-    text = README.read_text()
     new, n = re.subn(re.escape(START) + ".*?" + re.escape(END), block, text, flags=re.S)
     if n != 1:
         raise SystemExit(f"Expected 1 content block in README, found {n}")
